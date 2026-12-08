@@ -1,12 +1,26 @@
+
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from app.integrations.ondc_db import get_connection
+
+
+# =========================================
+# INITIALIZE CLOUD SERVER
+# =========================================
 
 app = FastAPI(
     title="Metro Sahayak - ONDC Sandbox",
+    version="2.1.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None
 )
 
+
+# =========================================
+# APPLICATION HEALTH CHECK
+# =========================================
 
 @app.get("/")
 def health_check():
@@ -18,3 +32,51 @@ def health_check():
         "environment": "sandbox",
         "status": "running"
     }
+
+
+# =========================================
+# DATABASE HEALTH CHECK
+# =========================================
+
+@app.get("/health/db")
+def database_health():
+
+    try:
+
+        with get_connection() as conn:
+
+            with conn.cursor() as cursor:
+
+                cursor.execute("SELECT 1 AS result")
+
+                result = cursor.fetchone()
+
+                if result["result"] != 1:
+
+                    raise RuntimeError(
+                        "Database check failed"
+                    )
+
+        return {
+            "service": "Metro Sahayak",
+            "database": "PostgreSQL",
+            "connection": "successful",
+            "status": "healthy"
+        }
+
+    except Exception as error:
+
+        print(
+            "[DATABASE ERROR]",
+            type(error).__name__
+        )
+
+        return JSONResponse(
+            status_code=503,
+            content={
+                "service": "Metro Sahayak",
+                "database": "PostgreSQL",
+                "connection": "failed",
+                "status": "unhealthy"
+            }
+        )
