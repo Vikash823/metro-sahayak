@@ -565,6 +565,277 @@ def build_sandbox_init_payload(
 
     }
 
+# =========================================
+# BUILD METRO CONFIRM PAYLOAD
+# =========================================
+
+def build_sandbox_confirm_payload(
+    init_callback,
+    init_request,
+    simulate_payment=False
+):
+
+    import os
+
+    from copy import deepcopy
+    from decimal import Decimal
+
+    # Sandbox safety checks
+
+    if os.getenv("ONDC_ENV", "") != "sandbox":
+
+        raise RuntimeError(
+            "Mock confirmation requires sandbox environment"
+        )
+
+    if os.getenv("ONDC_ENABLE_NETWORK", "false").lower() != "false":
+
+        raise RuntimeError(
+            "Production networking must remain disabled"
+        )
+
+    if not simulate_payment:
+
+        raise RuntimeError(
+            "Explicit mock payment simulation required"
+        )
+
+    callback_context = init_callback["context"]
+
+    if callback_context["action"] != "on_init":
+
+        raise ValueError("Expected on_init callback")
+
+    transaction_id = callback_context["transaction_id"]
+
+    if init_request["context"]["transaction_id"] != transaction_id:
+
+        raise ValueError("Transaction mismatch")
+
+    if init_request["context"]["message_id"] != callback_context["message_id"]:
+
+        raise ValueError("Message ID mismatch")
+
+    if init_request["context"]["action"] != "init":
+
+        raise ValueError("Expected original init request")
+
+    order = init_callback["message"]["order"]
+
+    requested_order = init_request["message"]["order"]
+
+    # Retrieve final quotation
+
+    quote = order["quote"]["price"]
+
+    amount = Decimal(quote["value"])
+
+    currency = quote["currency"]
+
+    if not amount.is_finite() or amount <= 0:
+
+        raise ValueError("Invalid quotation amount")
+
+    if currency != "INR":
+
+        raise ValueError("Invalid currency")
+
+    # Retrieve selected ticket items
+
+    items = [
+
+        {
+
+            "id": item["id"],
+
+            "quantity": {
+
+                "selected": {
+
+                    "count": item["quantity"]["selected"]["count"]
+
+                }
+
+            }
+
+        }
+
+        for item in order["items"]
+
+    ]
+
+    if items != requested_order["items"]:
+
+        raise ValueError("Selected items mismatch")
+
+    provider_id = order["provider"]["id"]
+
+    if provider_id != requested_order["provider"]["id"]:
+
+        raise ValueError("Provider mismatch")
+
+    # Retrieve billing information
+
+    billing = deepcopy(order["billing"])
+
+    # Retrieve seller-generated payment
+
+    seller_payments = order["payments"]
+
+    if len(seller_payments) != 1:
+
+        raise ValueError(
+            "Expected one sandbox payment"
+        )
+
+    payment = seller_payments[0]
+
+    if payment["status"] != "NOT-PAID":
+
+        raise ValueError("Unexpected payment status")
+
+    if payment["collected_by"] != "BPP":
+
+        raise ValueError("Unexpected payment collector")
+
+    if payment["type"] != "PRE-ORDER":
+
+        raise ValueError("Unexpected payment type")
+
+    # SIMULATED PAYMENT — SANDBOX ONLY
+
+    payments = [
+
+        {
+
+            "id": payment["id"],
+
+            "collected_by": payment["collected_by"],
+
+            "status": "PAID",
+
+            "type": payment["type"],
+
+            "params": {
+
+                "transaction_id": transaction_id,
+
+                "currency": currency,
+
+                "amount": format(amount, ".2f")
+
+            }
+
+        }
+
+    ]
+
+    # Retrieve original buyer terms
+
+    bap_terms = next(
+
+        deepcopy(tag)
+
+        for tag in requested_order["tags"]
+
+        if tag["descriptor"]["code"] == "BAP_TERMS"
+
+    )
+
+    # Add additional terms from CONFIRM sample
+
+    additional_terms = {
+
+        "SETTLEMENT_WINDOW": "P30D",
+
+        "SETTLEMENT_BASIS": "Delivery"
+
+    }
+
+    existing_codes = {
+
+        term["descriptor"]["code"]
+
+        for term in bap_terms["list"]
+
+    }
+
+    for code, value in additional_terms.items():
+
+        if code not in existing_codes:
+
+            bap_terms["list"].append({
+
+                "descriptor": {"code": code},
+
+                "value": value
+
+            })
+
+    # Retrieve actual seller terms
+
+    bpp_terms = next(
+
+        deepcopy(tag)
+
+        for tag in order["tags"]
+
+        if tag["descriptor"]["code"] == "BPP_TERMS"
+
+    )
+
+    # Preserve transaction context
+
+    context = deepcopy(callback_context)
+
+    context.update({
+
+        "action": "confirm",
+
+        "message_id": generate_id(),
+
+        "timestamp": generate_timestamp(),
+
+        "ttl": "PT30S"
+
+    })
+
+    # Final CONFIRM payload
+
+    return {
+
+        "context": context,
+
+        "message": {
+
+            "order": {
+
+                "items": items,
+
+                "provider": {
+
+                    "id": provider_id
+
+                },
+
+                "billing": billing,
+
+                "payments": payments,
+
+                "tags": [
+
+                    bap_terms,
+
+                    bpp_terms
+
+                ]
+
+            }
+
+        }
+
+    }
+
 if __name__ == "__main__":
 
     payload = build_sandbox_search_payload()

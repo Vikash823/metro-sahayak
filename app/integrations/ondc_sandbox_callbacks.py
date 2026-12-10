@@ -12,13 +12,15 @@ from starlette.concurrency import run_in_threadpool
 from app.integrations.ondc_sandbox_transactions import (
     record_sandbox_callback
 )
-
+from app.integrations.ondc_sandbox_status import (
+    record_sandbox_status
+)
 
 router = APIRouter()
 
 MAX_BODY_SIZE = 1024 * 1024
 
-ALLOWED_CALLBACKS = {"on_search","on_select","on_init"}
+ALLOWED_CALLBACKS = {"on_search","on_select","on_init","on_confirm","on_status"}
 
 
 # =========================================
@@ -405,6 +407,120 @@ async def receive_sandbox_callback(
 
             log("Fulfillment validation: PASS")
         # ---------------------------------
+                # ---------------------------------
+        # VALIDATE CONFIRM RESPONSE
+        # ---------------------------------
+
+        if action == "on_confirm":
+
+            order = message.get("order")
+
+            if not isinstance(order, dict):
+                return reject_request("Invalid order")
+
+            if not order.get("id"):
+                return reject_request("Missing order ID")
+
+            if order.get("status") != "ACTIVE":
+                return reject_request("Unexpected order status")
+
+            quote = order.get("quote", {}).get("price", {})
+
+            if quote.get("currency") != "INR":
+                return reject_request("Invalid currency")
+
+            if quote.get("value") is None:
+                return reject_request("Missing quotation amount")
+
+            payments = order.get("payments")
+
+            if not isinstance(payments, list) or not payments:
+                return reject_request("Missing payments")
+
+            for payment in payments:
+
+                if payment.get("status") != "PAID":
+                    return reject_request("Unexpected payment status")
+
+            fulfillments = order.get("fulfillments")
+
+            if not isinstance(fulfillments, list):
+                return reject_request("Missing fulfillments")
+
+            tickets = [
+                f for f in fulfillments
+                if f.get("type") == "TICKET"
+            ]
+
+            items = order.get("items", [])
+
+            expected_count = sum(
+                item["quantity"]["selected"]["count"]
+                for item in items
+            )
+
+            if expected_count <= 0 or len(tickets) != expected_count:
+                return reject_request("Ticket quantity mismatch")
+
+            for ticket in tickets:
+
+                if not ticket.get("id"):
+                    return reject_request("Missing fulfillment ID")
+
+                authorizations = [
+                    stop.get("authorization", {})
+                    for stop in ticket.get("stops", [])
+                ]
+
+                valid_qr = any(
+                    auth.get("type") == "QR"
+                    and auth.get("token")
+                    and auth.get("valid_to")
+                    for auth in authorizations
+                )
+
+                if not valid_qr:
+                    return reject_request("Missing QR authorization")
+
+            log("Order validation: PASS")
+
+            log("Mock payment validation: PASS")
+
+            log(f"Ticket fulfillments received: {len(tickets)}")
+
+            log("QR authorization validation: PASS")
+                # ---------------------------------
+        # PROCESS UNSOLICITED STATUS UPDATE
+        # ---------------------------------
+
+        if action == "on_status":
+
+            if not isinstance(message.get("order"), dict):
+                return reject_request("Invalid status order")
+
+            if not context.get("bpp_id"):
+                return reject_request("Missing seller ID")
+
+            result = await run_in_threadpool(
+                record_sandbox_status,
+                payload
+            )
+
+            if not result["success"]:
+
+                return reject_request(
+                    result["reason"]
+                )
+
+            if result.get("duplicate"):
+
+                log("Duplicate status event")
+
+            else:
+
+                log("Status event stored successfully")
+
+            return acknowledgement()
         # CORRELATE AND STORE CALLBACK
         # ---------------------------------
 
