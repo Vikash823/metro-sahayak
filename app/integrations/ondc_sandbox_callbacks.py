@@ -18,7 +18,7 @@ router = APIRouter()
 
 MAX_BODY_SIZE = 1024 * 1024
 
-ALLOWED_CALLBACKS = {"on_search"}
+ALLOWED_CALLBACKS = {"on_search","on_select"}
 
 
 # =========================================
@@ -304,7 +304,51 @@ async def receive_sandbox_callback(
             log(
                 f"Providers received: {len(providers)}"
             )
+                # ---------------------------------
+        # VALIDATE SELECT RESPONSE
+        # ---------------------------------
 
+        if action == "on_select":
+
+            order = message.get("order")
+
+            if not isinstance(order, dict):
+
+                return reject_request(
+                    "Invalid order"
+                )
+
+            quote = order.get("quote")
+
+            if not isinstance(quote, dict):
+
+                return reject_request(
+                    "Invalid quotation"
+                )
+
+            price = quote.get("price")
+
+            if not isinstance(price, dict):
+
+                return reject_request(
+                    "Invalid quotation price"
+                )
+
+            if not price.get("currency"):
+
+                return reject_request(
+                    "Missing currency"
+                )
+
+            if price.get("value") is None:
+
+                return reject_request(
+                    "Missing quotation amount"
+                )
+
+            log("Order validation: PASS")
+
+            log("Quotation validation: PASS")
 
         # ---------------------------------
         # CORRELATE AND STORE CALLBACK
