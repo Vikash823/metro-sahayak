@@ -363,6 +363,208 @@ def build_sandbox_select_payload(
 
     }
 
+# =========================================
+# BUILD METRO INIT PAYLOAD
+# =========================================
+
+def build_sandbox_init_payload(
+    select_callback,
+    search_callback
+):
+
+    from copy import deepcopy
+    from decimal import Decimal
+
+    callback_context = select_callback["context"]
+
+    if callback_context["action"] != "on_select":
+        raise ValueError("Expected on_select callback")
+
+    order = select_callback["message"]["order"]
+
+    # Retrieve seller quotation
+
+    quote = order["quote"]["price"]
+
+    total_amount = Decimal(quote["value"])
+
+    currency = quote["currency"]
+
+    if currency != "INR" or total_amount <= 0:
+        raise ValueError("Invalid quotation")
+
+    # Retrieve provider and selected items
+
+    provider_id = order["provider"]["id"]
+
+    items = [
+        {
+            "id": item["id"],
+            "quantity": {
+                "selected": {
+                    "count": item["quantity"]["selected"]["count"]
+                }
+            }
+        }
+        for item in order["items"]
+    ]
+
+    # Retrieve seller terms from search catalogue
+
+    catalog = search_callback["message"]["catalog"]
+
+    fee_percentage = None
+
+    for tag in catalog.get("tags", []):
+
+        if tag["descriptor"]["code"] == "BPP_TERMS":
+
+            for term in tag.get("list", []):
+
+                if (
+                    term["descriptor"]["code"]
+                    == "BUYER_FINDER_FEES_PERCENTAGE"
+                ):
+
+                    fee_percentage = Decimal(term["value"])
+
+    if fee_percentage is None:
+
+        raise ValueError("Buyer finder fee not found")
+
+    # Calculate proposed mock settlement amount
+
+    settlement_amount = (
+        total_amount * fee_percentage / Decimal("100")
+    ).quantize(Decimal("0.01"))
+
+    # Preserve transaction context
+
+    context = deepcopy(callback_context)
+
+    context.update({
+
+        "action": "init",
+
+        "message_id": generate_id(),
+
+        "timestamp": generate_timestamp(),
+
+        "ttl": "PT30S"
+
+    })
+
+    # Synthetic billing details for sandbox
+
+    billing = {
+
+        "name": "Test Customer",
+
+        "email": "test.customer@example.com",
+
+        "phone": "+91-0000000000"
+
+    }
+
+    # Payment information
+
+    payments = [
+
+        {
+
+            "collected_by": "BPP",
+
+            "status": "NOT-PAID",
+
+            "type": "PRE-ORDER"
+
+        }
+
+    ]
+
+    # Mock BAP commercial terms
+
+    terms = {
+
+        "BUYER_FINDER_FEES_PERCENTAGE": str(fee_percentage),
+
+        "SETTLEMENT_AMOUNT": str(settlement_amount),
+
+        "SETTLEMENT_TYPE": "NEFT",
+
+        "DELAY_INTEREST": "2.5",
+
+        "STATIC_TERMS":
+            "https://api.example-bap.com/booking/terms",
+
+        "MANDATORY_ARBITRATION": "true",
+
+        "COURT_JURISDICTION": "New Delhi"
+
+    }
+
+    tags = [
+
+        {
+
+            "descriptor": {
+
+                "code": "BAP_TERMS",
+
+                "name": "BAP Terms of Engagement"
+
+            },
+
+            "display": False,
+
+            "list": [
+
+                {
+
+                    "descriptor": {"code": code},
+
+                    "value": value
+
+                }
+
+                for code, value in terms.items()
+
+            ]
+
+        }
+
+    ]
+
+    # Final INIT payload
+
+    return {
+
+        "context": context,
+
+        "message": {
+
+            "order": {
+
+                "items": items,
+
+                "provider": {
+
+                    "id": provider_id
+
+                },
+
+                "billing": billing,
+
+                "payments": payments,
+
+                "tags": tags
+
+            }
+
+        }
+
+    }
+
 if __name__ == "__main__":
 
     payload = build_sandbox_search_payload()

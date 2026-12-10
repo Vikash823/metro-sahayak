@@ -18,7 +18,7 @@ router = APIRouter()
 
 MAX_BODY_SIZE = 1024 * 1024
 
-ALLOWED_CALLBACKS = {"on_search","on_select"}
+ALLOWED_CALLBACKS = {"on_search","on_select","on_init"}
 
 
 # =========================================
@@ -349,7 +349,61 @@ async def receive_sandbox_callback(
             log("Order validation: PASS")
 
             log("Quotation validation: PASS")
+                # ---------------------------------
+        # VALIDATE INIT RESPONSE
+        # ---------------------------------
 
+        if action == "on_init":
+
+            order = message.get("order")
+
+            if not isinstance(order, dict):
+                return reject_request("Invalid order")
+
+            quote = order.get("quote")
+
+            if not isinstance(quote, dict):
+                return reject_request("Invalid quotation")
+
+            price = quote.get("price")
+
+            if not isinstance(price, dict):
+                return reject_request("Invalid price")
+
+            if price.get("currency") != "INR":
+                return reject_request("Invalid currency")
+
+            if price.get("value") is None:
+                return reject_request("Missing price")
+
+            payments = order.get("payments")
+
+            if not isinstance(payments, list) or not payments:
+                return reject_request("Missing payment details")
+
+            for payment in payments:
+
+                if not isinstance(payment, dict):
+                    return reject_request("Invalid payment")
+
+                if not payment.get("id"):
+                    return reject_request("Missing payment ID")
+
+                if payment.get("status") != "NOT-PAID":
+                    return reject_request("Unexpected payment status")
+
+            fulfillments = order.get("fulfillments")
+
+            if not isinstance(fulfillments, list):
+                return reject_request("Missing fulfillments")
+
+            log("Order validation: PASS")
+
+            log("Quotation validation: PASS")
+
+            log("Payment validation: PASS")
+
+            log("Fulfillment validation: PASS")
         # ---------------------------------
         # CORRELATE AND STORE CALLBACK
         # ---------------------------------
