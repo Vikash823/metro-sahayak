@@ -25,6 +25,11 @@ from app.integrations.ondc_callbacks import (
     receive_callback
 )
 
+from app.integrations.ondc_sandbox_callbacks import (
+    router as sandbox_router,
+    sandbox_enabled
+)
+
 
 # =========================================
 # INITIALIZE CLOUD SERVER
@@ -54,6 +59,7 @@ def health_check():
         "database": "PostgreSQL",
         "authentication": "required",
         "callbacks": "enabled",
+        "sandbox_callbacks": sandbox_enabled(),
         "local_auth_test": False,
         "status": "running"
     }
@@ -72,9 +78,7 @@ def database_health():
 
             with conn.cursor() as cursor:
 
-                cursor.execute(
-                    "SELECT 1 AS result"
-                )
+                cursor.execute("SELECT 1 AS result")
 
                 result = cursor.fetchone()
 
@@ -101,7 +105,6 @@ def database_health():
         return JSONResponse(
             status_code=503,
             content={
-                "service": "Metro Sahayak",
                 "database": "PostgreSQL",
                 "connection": "failed",
                 "status": "unhealthy"
@@ -110,7 +113,14 @@ def database_health():
 
 
 # =========================================
-# SECURE ONDC CALLBACK ROUTES
+# ISOLATED SANDBOX CALLBACK ROUTES
+# =========================================
+
+app.include_router(sandbox_router)
+
+
+# =========================================
+# AUTHENTICATED ONDC CALLBACK ROUTES
 # =========================================
 
 app.add_api_route(
