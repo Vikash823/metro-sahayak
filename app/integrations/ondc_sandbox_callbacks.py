@@ -3,6 +3,8 @@ import os
 import json
 import secrets
 
+from uuid import UUID
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -16,8 +18,30 @@ router = APIRouter()
 
 MAX_BODY_SIZE = 1024 * 1024
 
-# Initially support search only
 ALLOWED_CALLBACKS = {"on_search"}
+
+
+# =========================================
+# SAFE LOGGING
+# =========================================
+
+def log(message):
+
+    print(
+        f"[SANDBOX] {message}",
+        flush=True
+    )
+
+
+def safe_id(value):
+
+    try:
+
+        return str(UUID(str(value)))
+
+    except (ValueError, TypeError):
+
+        return "INVALID_ID"
 
 
 # =========================================
@@ -29,14 +53,16 @@ def sandbox_enabled():
     return os.getenv(
         "ONDC_SANDBOX_CALLBACK_ENABLED",
         "false"
-    ).lower() == "true"
+    ).strip().lower() == "true"
 
 
 # =========================================
-# ACK / NACK RESPONSE
+# ACK RESPONSE
 # =========================================
 
 def acknowledgement():
+
+    log("Returning ACK")
 
     return {
         "message": {
@@ -47,7 +73,15 @@ def acknowledgement():
     }
 
 
+# =========================================
+# NACK RESPONSE
+# =========================================
+
 def reject_request(reason, status_code=400):
+
+    log(
+        f"REJECTED | HTTP {status_code} | {reason}"
+    )
 
     return JSONResponse(
         status_code=status_code,
@@ -75,42 +109,68 @@ async def receive_sandbox_callback(
     request: Request
 ):
 
-    # Check whether sandbox is enabled
+    log("=" * 45)
+
+    log("Incoming callback received")
+
+    # -------------------------------------
+    # CHECK SANDBOX MODE
+    # -------------------------------------
 
     if not sandbox_enabled():
 
         return reject_request(
-            "Sandbox disabled", 404
+            "Sandbox disabled",
+            404
         )
 
-    # Check sandbox access token
+    log("Sandbox mode: ENABLED")
+
+
+    # -------------------------------------
+    # VALIDATE ACCESS TOKEN
+    # -------------------------------------
 
     expected_token = os.getenv(
-        "ONDC_SANDBOX_CALLBACK_TOKEN", ""
+        "ONDC_SANDBOX_CALLBACK_TOKEN",
+        ""
     )
 
     if (
         not expected_token
         or not secrets.compare_digest(
-            token, expected_token
+            token.encode("utf-8"),
+            expected_token.encode("utf-8")
         )
     ):
 
         return reject_request(
-            "Access denied", 403
+            "Access denied",
+            403
         )
 
-    # Validate action
+    log("Token validation: PASS")
+
+
+    # -------------------------------------
+    # VALIDATE ACTION
+    # -------------------------------------
 
     if action not in ALLOWED_CALLBACKS:
 
         return reject_request(
-            "Unsupported callback", 404
+            "Unsupported callback",
+            404
         )
+
+    log(f"Callback action: {action}")
+
 
     try:
 
-        # Read request with size restriction
+        # ---------------------------------
+        # READ REQUEST BODY
+        # ---------------------------------
 
         body = bytearray()
 
@@ -119,12 +179,18 @@ async def receive_sandbox_callback(
             if len(body) + len(chunk) > MAX_BODY_SIZE:
 
                 return reject_request(
-                    "Request too large", 413
+                    "Request too large",
+                    413
                 )
 
             body.extend(chunk)
 
-        # Parse JSON
+        log(f"Body received: {len(body)} bytes")
+
+
+        # ---------------------------------
+        # PARSE JSON
+        # ---------------------------------
 
         payload = json.loads(body)
 
@@ -134,7 +200,15 @@ async def receive_sandbox_callback(
                 "Invalid payload"
             )
 
+        log("JSON parsing: PASS")
+
+
+        # ---------------------------------
+        # VALIDATE CONTEXT AND MESSAGE
+        # ---------------------------------
+
         context = payload.get("context")
+
         message = payload.get("message")
 
         if not isinstance(context, dict):
@@ -149,7 +223,12 @@ async def receive_sandbox_callback(
                 "Invalid message"
             )
 
-        # Validate protocol
+        log("Context and message validation: PASS")
+
+
+        # ---------------------------------
+        # VALIDATE PROTOCOL
+        # ---------------------------------
 
         if context.get("domain") != "ONDC:TRV11":
 
@@ -169,7 +248,38 @@ async def receive_sandbox_callback(
                 "Action mismatch"
             )
 
-        # Validate catalogue structure
+        log("Protocol validation: PASS")
+
+
+        # ---------------------------------
+        # TRANSACTION DETAILS
+        # ---------------------------------
+
+        transaction_id = safe_id(
+            context.get("transaction_id")
+        )
+
+        message_id = safe_id(
+            context.get("message_id")
+        )
+
+        log(f"Transaction ID: {transaction_id}")
+
+        log(f"Message ID: {message_id}")
+
+        if (
+            transaction_id == "INVALID_ID"
+            or message_id == "INVALID_ID"
+        ):
+
+            return reject_request(
+                "Invalid transaction or message ID"
+            )
+
+
+        # ---------------------------------
+        # VALIDATE METRO CATALOGUE
+        # ---------------------------------
 
         if action == "on_search":
 
@@ -181,15 +291,26 @@ async def receive_sandbox_callback(
                     "Invalid catalogue"
                 )
 
-            if not isinstance(
-                catalog.get("providers"), list
-            ):
+            providers = catalog.get("providers")
+
+            if not isinstance(providers, list):
 
                 return reject_request(
                     "Invalid providers"
                 )
 
-        # Correlate and store sandbox callback
+            log("Catalogue validation: PASS")
+
+            log(
+                f"Providers received: {len(providers)}"
+            )
+
+
+        # ---------------------------------
+        # CORRELATE AND STORE CALLBACK
+        # ---------------------------------
+
+        log("Checking transaction in PostgreSQL")
 
         result = await run_in_threadpool(
             record_sandbox_callback,
@@ -198,24 +319,68 @@ async def receive_sandbox_callback(
 
         if not result["success"]:
 
-            return reject_request(
-                result["reason"]
+            # Only log predefined rejection reasons
+
+            allowed_reasons = {
+
+                "Invalid protocol",
+                "Invalid callback context",
+                "Invalid callback message",
+                "Unknown message ID",
+                "Transaction mismatch",
+                "Unexpected callback",
+                "Buyer identity mismatch",
+                "Buyer URI mismatch",
+                "Request is not active",
+                "Request expired",
+                "Conflicting duplicate"
+
+            }
+
+            reason = result.get(
+                "reason",
+                "Transaction validation failed"
             )
+
+            if reason not in allowed_reasons:
+
+                reason = "Transaction validation failed"
+
+            return reject_request(reason)
+
+
+        log("Transaction correlation: PASS")
+
+
+        # ---------------------------------
+        # HANDLE DUPLICATE CALLBACK
+        # ---------------------------------
 
         if result.get("duplicate"):
 
-            print("[SANDBOX] Duplicate callback")
+            log("Duplicate callback detected")
 
             return acknowledgement()
 
-        print("[SANDBOX] Callback stored")
-        print("[SANDBOX] Signature verified: NO")
-        print(
-            "[SANDBOX] Action:",
-            action
-        )
+
+        # ---------------------------------
+        # SUCCESSFUL CALLBACK
+        # ---------------------------------
+
+        log("Database storage: PASS")
+
+        log("Callback stored successfully")
+
+        log("Signature verified: NO")
+
+        log("=" * 45)
 
         return acknowledgement()
+
+
+    # -------------------------------------
+    # HANDLE INVALID JSON
+    # -------------------------------------
 
     except (
         json.JSONDecodeError,
@@ -226,11 +391,15 @@ async def receive_sandbox_callback(
             "Invalid JSON"
         )
 
+
+    # -------------------------------------
+    # HANDLE INTERNAL ERRORS
+    # -------------------------------------
+
     except Exception as error:
 
-        print(
-            "[SANDBOX ERROR]",
-            type(error).__name__
+        log(
+            f"INTERNAL ERROR: {type(error).__name__}"
         )
 
         return reject_request(
