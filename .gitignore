@@ -29,3 +29,10 @@ __pycache__/
 # Temporary files
 .DS_Store
 Thumbs.db
+
+# ONDC private credentials
+.env.ondc
+*.pem
+*.key
+secrets/
+sandbox_tickets/
